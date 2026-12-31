@@ -3,7 +3,7 @@
 namespace divengine;
 
 /**
- * Div PHP Ajax Mapping
+ * Divengine PHP Ajax Mapping
  *
  * Server instance
  *

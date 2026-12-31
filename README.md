@@ -1,4 +1,4 @@
-# Div PHP Ajax Mapping
+# Divengine PHP Ajax Mapping
 
 Mapping PHP data, functions and methods in JavaScript
 
