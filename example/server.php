@@ -34,18 +34,40 @@ class MyAjaxServer extends ajaxmap
     public function __construct(string $name)
     {
         // Functions
-        $this->addMethod('getServerTime', false, false, [], 'Returns the current server date and time');
+        $this->addMethod('getServerTime');
 
         // Methods
         $this->addMethod('getClientIP');
+        $this->addMethod('getProducts');
+        // needs checkMethodAccess(): log in first (user demo, password demo)
         $this->addMethod('getPrivateData', false, true);
-        $this->addMethod('getProducts', false, true);
 
         // Data
         $this->addData('Date', date('D M-d \of Y'));
         $this->addData('Server Description', 'This is an example of ajaxmap');
 
         parent::__construct($name);
+    }
+
+    // A demo login kept in the session. Use your own users and passwords.
+    public function login(string $username, string $password): bool
+    {
+        $_SESSION['ajaxmap_user'] = ($username === 'demo' && $password === 'demo') ? $username : null;
+
+        return $_SESSION['ajaxmap_user'] !== null;
+    }
+
+    public function logout(): bool
+    {
+        unset($_SESSION['ajaxmap_user']);
+
+        return true;
+    }
+
+    // Methods registered with security = true run only when this returns true
+    public function checkMethodAccess(string $method, string $namespace = ''): bool
+    {
+        return isset($_SESSION['ajaxmap_user']);
     }
 
     public function getClientIP(): string
