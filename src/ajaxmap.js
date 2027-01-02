@@ -13,11 +13,11 @@
  *
  * You should have received a copy of the GNU General Public License along with
  * this program as the file LICENSE.txt; if not, please see
- * http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+ * http://www.gnu.org/licenses/gpl.txt.
  *
  * @author Rafa Rodriguez <rafageist@hotmail.com>
  * @link https://divengine.org
- * @version 1.2
+ * @version 2.0.0
  */
 
 var DIV_AJAX_MAPPING_ACCESS_DENIED_HOST = "DIV_AJAX_MAPPING_ACCESS_DENIED_HOST";
@@ -27,233 +27,96 @@ var DIV_AJAX_MAPPING_LOGIN_FAILED = "DIV_AJAX_MAPPING_LOGIN_FAILED";
 var DIV_AJAX_MAPPING_LOGOUT_SUCCESSFUL = "DIV_AJAX_MAPPING_LOGOUT_SUCCESSFUL";
 var DIV_AJAX_MAPPING_METHOD_EXECUTED = "DIV_AJAX_MAPPING_METHOD_EXECUTED";
 var DIV_AJAX_MAPPING_METHOD_NOT_EXISTS = "DIV_AJAX_MAPPING_METHOD_NOT_EXISTS";
-
-/**
- * Client instance.
- *
- * @param {Object} params - params.server is a string that contain the server address
- *
- */
+var DIV_AJAX_MAPPING_BAD_REQUEST = "DIV_AJAX_MAPPING_BAD_REQUEST";
 
 /*
  * How to use?
  *
- * var client = new ajaxmap({server: "http://example.com/server.php"});
+ * var client = new ajaxmap("http://example.com/server.php");
  * var persons = client.Company.getEmployees();
  * var companyPhone = client.Company.phone;
  * var enterprise = client.getEnterprise();
+ *
+ * Calls are synchronous, as in 1.x. The mapping and every answer are JSON, read with
+ * JSON.parse: nothing the server sends is evaluated. A call that the server refuses
+ * returns its DIV_AJAX_MAPPING_* constant, as in 1.x.
  */
 
 var ajaxmap = function (server) {
 
-    /**
-     * Get a valiXMLHttpRequest object
-     */
-    this.getXMLHttpRequestObject = function () {
-        var result = false;
-        try {
-            result = new XMLHttpRequest();
-        } catch (e) {
-            var XmlHttpVersions = ["MSXML2.XMLHTTP.6.0", "MSXML2.XMLHTTP.5.0",
-                "MSXML2.XMLHTTP.4.0", "MSXML2.XMLHTTP.3.0",
-                "MSXML2.XMLHTTP", "Microsoft.XMLHTTP"];
-            for (var i = 0; i < XmlHttpVersions.length && !result; i++) {
-                try {
-                    result = new ActiveXObject(XmlHttpVersions[i]);
-                } catch (e) {
-                }
-            }
-        }
-        return result;
-    };
+    var self = this;
+
+    /* Names that must not become properties of the client */
+    var reserved = {"__proto__": true, "constructor": true, "prototype": true};
 
     /**
-     * Send ajax request
+     * Send a request and read its JSON answer.
+     * With a payload it is a POST of JSON with the X-Ajaxmap header, as the server requires.
      *
-     * @param Object params
+     * @param {string} url
+     * @param {Object} [payload]
+     * @returns {*} the answer, or null when it is empty or not JSON
      */
-    this.ajax = function (params) {
+    this.request = function (url, payload) {
+        var xhr = new XMLHttpRequest();
+        var post = typeof payload !== 'undefined';
 
-        if (typeof params.url == 'undefined') {
+        xhr.open(post ? "POST" : "GET", url, false);
+        if (post) {
+            xhr.setRequestHeader('Content-Type', 'application/json; charset=UTF-8');
+            xhr.setRequestHeader('X-Ajaxmap', '2');
+            xhr.send(JSON.stringify(payload));
+        } else {
+            xhr.send();
+        }
+
+        if (!xhr.responseText) {
             return null;
         }
 
-        var xhr = this.getXMLHttpRequestObject();
-
-        params.data = (typeof params.data == 'undefined') ? {} : params.data;
-
-        xhr.open("POST", encodeURI(params.url), params.async);
-        xhr.setRequestHeader('Content-Type',
-            'application/x-www-form-urlencoded; charset=UTF-8');
-
-        var s = "";
-        var k = 0;
-        for (var i in params.data) {
-            if (k++ > 0)
-                s = s + "&";
-            s = s + encodeURIComponent(i) + "="
-                + this.serialize(params.data[i]);
+        try {
+            return JSON.parse(xhr.responseText);
+        } catch (e) {
+            return null;
         }
-
-        xhr.send(s);
-
-        var result = null;
-
-        eval("result = " + xhr.responseText);
-
-        return result;
     };
-
-    /**
-     * PHP Serializer
-     *
-     * @param mixed_value
-     * @returns {*}
-     */
-    this.serialize = function (mixed_value) {
-        var _getType = function (inp) {
-            var type = typeof inp, match;
-            var key;
-            if (type == 'object' && !inp) {
-                return 'null';
-            }
-            if (type == "object") {
-                if (!inp.constructor) {
-                    return 'object';
-                }
-                var cons = inp.constructor.toString();
-                match = cons.match(/(\w+)\(/);
-                if (match) {
-                    cons = match[1].toLowerCase();
-                }
-                var types = ["boolean", "number", "string", "array"];
-                for (key in types) {
-                    if (cons == types[key]) {
-                        type = types[key];
-                        break;
-                    }
-                }
-            }
-            return type;
-        };
-
-        var type = _getType(mixed_value);
-        var val, ktype = '';
-        switch (type) {
-            case"function":
-                val = "";
-                break;
-            case"boolean":
-                val = "b:" + (mixed_value ? "1" : "0");
-                break;
-            case"number":
-                val = (Math.round(mixed_value) == mixed_value ? "i" : "d") + ":" + mixed_value;
-                break;
-            case"string":
-                mixed_value = this.utf8_encode(mixed_value);
-                val = "s:" + encodeURIComponent(mixed_value).replace(/%../g, 'x').length + ":\"" + mixed_value + "\"";
-                break;
-            case"array":
-            case"object":
-                val = "a";
-                var count = 0;
-                var vals = "";
-                var okey;
-                var key;
-                for (key in mixed_value) {
-                    ktype = _getType(mixed_value[key]);
-                    if (ktype == "function") {
-                        continue;
-                    }
-                    okey = (key.match(/^[0-9]+$/) ? parseInt(key, 10) : key);
-                    vals += this.serialize(okey) +
-                        this.serialize(mixed_value[key]);
-                    count++;
-                }
-                val += ":" + count + ":{" + vals + "}";
-                break;
-            case"undefined":
-            default:
-                val = "N";
-                break;
-        }
-        if (type != "object" && type != "array") {
-            val += ";";
-        }
-        return val;
-    };
-
-    /**
-     * UTF8 Encode
-     *
-     * @param {string} argString
-     * @return {string}
-     */
-    this.utf8_encode = function (argString) {
-        var string = (argString + '');
-        var utftext = "";
-        var start, end;
-        var stringl = 0;
-        start = end = 0;
-        stringl = string.length;
-        for (var n = 0; n < stringl; n++) {
-            var c1 = string.charCodeAt(n);
-            var enc = null;
-            if (c1 < 128) {
-                end++;
-            } else if (c1 > 127 && c1 < 2048) {
-                enc = String.fromCharCode((c1 >> 6) | 192) + String.fromCharCode((c1 & 63) | 128);
-            } else {
-                enc = String.fromCharCode((c1 >> 12) | 224) + String.fromCharCode(((c1 >> 6) & 63) | 128) + String.fromCharCode((c1 & 63) | 128);
-            }
-            if (enc !== null) {
-                if (end > start) {
-                    utftext += string.substring(start, end);
-                }
-                utftext += enc;
-                start = end = n + 1;
-            }
-        }
-        if (end > start) {
-            utftext += string.substring(start, string.length);
-        }
-        return utftext;
-    }
-
 
     /**
      * Call a remote PHP method
      *
      * @param {string} server
      * @param {string} method
-     * @param {string} params
+     * @param {Object} params the arguments, by parameter name
+     * @returns {*} the result, or a DIV_AJAX_MAPPING_* constant when the server refused the call
      */
     this.call = function (server, method, params) {
+        var answer = this.request(server + "?execute=" + encodeURIComponent(method), {args: params || {}});
 
-        var result = this.ajax({
-            url: server + "?execute=" + method,
-            data: params
-        });
+        if (answer === null || typeof answer !== 'object') {
+            return null;
+        }
+        if (typeof answer.error === 'string') {
+            return answer.error;
+        }
 
-        return result;
+        return typeof answer.result === 'undefined' ? null : answer.result;
     };
 
     /**
-     * Login on server
+     * Login on server: the credentials go in the body, not in the URL
      *
      * @param {string} server
      * @param {string} username
      * @param {string} password
      */
     this.login = function (server, username, password) {
-        var result = this.ajax({
-            url: server + "?login=" + username + "&password=" + password
-        });
+        var answer = this.request(server + "?login", {username: String(username), password: String(password)});
 
-        if (result == null)
+        if (answer === null || typeof answer !== 'object' || typeof answer.result !== 'string') {
             return DIV_AJAX_MAPPING_LOGIN_FAILED;
+        }
 
-        return result;
+        return answer.result;
     };
 
     /**
@@ -262,25 +125,79 @@ var ajaxmap = function (server) {
      * @param {string} server
      */
     this.logout = function (server) {
-        return this.ajax({
-            url: server + "?logout"
-        });
+        var answer = this.request(server + "?logout", {});
+
+        return answer !== null && typeof answer === 'object' ? answer.result : null;
+    };
+
+    /**
+     * A JavaScript function that calls a remote method
+     */
+    var remote = function (method) {
+        if (method.complex) {
+            return function (params) {
+                return self.call(server, method.key, params);
+            };
+        }
+
+        return function () {
+            var params = {};
+            for (var i = 0; i < method.params.length; i++) {
+                params[method.params[i]] = arguments[i];
+            }
+
+            return self.call(server, method.key, params);
+        };
     };
 
     if (typeof server !== 'undefined') {
 
         // Call to server for retrieving the PHP mapping
-        var methods = this.ajax({
-            url: server + "?mapping"
-        });
+        var mapping = this.request(server + "?mapping");
 
-        // Add methods to this instance
-        for (m in methods) {
-            if (methods[m] != "function")
-                methods[m].__server = server;
-            eval("this." + m + " = methods." + m + ";");
+        if (mapping !== null && typeof mapping === 'object') {
+            var methods = Array.isArray(mapping.methods) ? mapping.methods : [];
+
+            // Add methods to this instance: functions, and objects for the classes
+            for (var i = 0; i < methods.length; i++) {
+                var method = methods[i];
+                if (!method || typeof method.key !== 'string' || typeof method.name !== 'string'
+                    || reserved[method.name] || (method.class && reserved[method.class])) {
+                    continue;
+                }
+                method.params = Array.isArray(method.params) ? method.params : [];
+
+                if (method.class) {
+                    if (typeof this[method.class] !== 'object' || this[method.class] === null) {
+                        this[method.class] = {__server: server};
+                    }
+                    this[method.class][method.name] = remote(method);
+                } else {
+                    this[method.name] = remote(method);
+                }
+            }
+
+            // Add data: the data of a class joins its object
+            var data = mapping.data && typeof mapping.data === 'object' ? mapping.data : {};
+            for (var key in data) {
+                if (!Object.prototype.hasOwnProperty.call(data, key) || reserved[key]) {
+                    continue;
+                }
+                var value = data[key];
+                if (typeof this[key] === 'object' && this[key] !== null
+                    && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+                    for (var field in value) {
+                        if (Object.prototype.hasOwnProperty.call(value, field) && !reserved[field]) {
+                            this[key][field] = value[field];
+                        }
+                    }
+                } else {
+                    this[key] = value;
+                }
+            }
         }
     }
+
     // Add some necessary properties and methods
 
     /* Server address */
@@ -293,6 +210,10 @@ var ajaxmap = function (server) {
 
     /* Logout on server */
     this.__logout = function () {
-        this.logout(this.__server);
+        return this.logout(this.__server);
     };
 };
+
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {ajaxmap: ajaxmap};
+}

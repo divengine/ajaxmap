@@ -22,16 +22,19 @@ namespace divengine;
  * http://www.gnu.org/licenses/gpl.txt.
  *
  * @author  Rafa Rodriguez <rafageist@hotmail.com>
- * @version 1.3
+ * @version 2.0.0
  *
  */
-define("DIV_AJAX_MAPPING_ACCESS_DENIED_HOST", "DIV_AJAX_MAPPING_ACCESS_DENIED_HOST");
-define("DIV_AJAX_MAPPING_ACCESS_DENIED_USER", "DIV_AJAX_MAPPING_ACCESS_DENIED_USER");
-define("DIV_AJAX_MAPPING_LOGIN_SUCCESSFUL", "DIV_AJAX_MAPPING_LOGIN_SUCCESSFUL");
-define("DIV_AJAX_MAPPING_LOGIN_FAILED", "DIV_AJAX_MAPPING_LOGIN_FAILED");
-define("DIV_AJAX_MAPPING_LOGOUT_SUCCESSFUL", "DIV_AJAX_MAPPING_LOGOUT_SUCCESSFUL");
-define("DIV_AJAX_MAPPING_METHOD_EXECUTED", "DIV_AJAX_MAPPING_METHOD_EXECUTED");
-define("DIV_AJAX_MAPPING_METHOD_NOT_EXISTS", "DIV_AJAX_MAPPING_METHOD_NOT_EXISTS");
+if (!defined("DIV_AJAX_MAPPING_ACCESS_DENIED_HOST")) {
+    define("DIV_AJAX_MAPPING_ACCESS_DENIED_HOST", "DIV_AJAX_MAPPING_ACCESS_DENIED_HOST");
+    define("DIV_AJAX_MAPPING_ACCESS_DENIED_USER", "DIV_AJAX_MAPPING_ACCESS_DENIED_USER");
+    define("DIV_AJAX_MAPPING_LOGIN_SUCCESSFUL", "DIV_AJAX_MAPPING_LOGIN_SUCCESSFUL");
+    define("DIV_AJAX_MAPPING_LOGIN_FAILED", "DIV_AJAX_MAPPING_LOGIN_FAILED");
+    define("DIV_AJAX_MAPPING_LOGOUT_SUCCESSFUL", "DIV_AJAX_MAPPING_LOGOUT_SUCCESSFUL");
+    define("DIV_AJAX_MAPPING_METHOD_EXECUTED", "DIV_AJAX_MAPPING_METHOD_EXECUTED");
+    define("DIV_AJAX_MAPPING_METHOD_NOT_EXISTS", "DIV_AJAX_MAPPING_METHOD_NOT_EXISTS");
+    define("DIV_AJAX_MAPPING_BAD_REQUEST", "DIV_AJAX_MAPPING_BAD_REQUEST");
+}
 
 use ReflectionClass;
 use ReflectionFunction;
@@ -42,24 +45,38 @@ use Exception;
  * How to use?
  *
  * $server = new ajaxmap(); // Server instance
- * $server->addMethod("getEnterprise"); // Add public method
- * $server->addMethod("Company::getEmployees"); // Add private method
- * $server->addData("Company", ["name" => "My Company", "phone" => (444)-485758"]); // Add some data
+ * $server->addMethod("getEnterprise"); // Add a function
+ * $server->addMethod("Company::getEmployees", false, true); // Add a static method that needs checkMethodAccess()
+ * $server->addData("Company", ["name" => "My Company", "phone" => "(444)-485758"]); // Add some data
  * $server->go();
+ *
+ * The protocol is JSON. A call is a POST with a JSON body and the X-Ajaxmap header,
+ * which a form or a page of another site cannot send without the server's consent
+ * (CORS), so calls cannot be forged from another site. Nothing the client sends is
+ * unserialized or evaluated: each argument is a JSON value, and only the methods the
+ * server registered can be called.
  */
 class ajaxmap
 {
-    private $__version = "1.3";
-    private $methods = [];
-    private $data = [];
-    public $name = null;
+    /** The header every call must carry */
+    public const HEADER = 'X-Ajaxmap';
+
+    private string $__version = "2.0.0";
+
+    /** @var array<string, array{security: bool, hosts: array<int, array{from: string, to: string}>, name: string, params: array<int, string>, params_complex: bool, include: string|array<int, string>|null, namespace: string|null}> */
+    private array $methods = [];
+
+    /** @var array<string, mixed> */
+    private array $data = [];
+
+    public ?string $name = null;
 
     public function __construct(string $name = "ajaxmap")
     {
         $this->name = $name;
     }
 
-    public function getVersion()
+    public function getVersion(): string
     {
         return $this->__version;
     }
@@ -70,66 +87,59 @@ class ajaxmap
      * @param string $var
      * @param mixed $value
      */
-    public function addData($var, $value)
+    public function addData(string $var, mixed $value): void
     {
         $var = str_replace(" ", "_", $var);
         $this->data[$var] = $value;
     }
 
     /**
-     * Register method
+     * Register a function, a public static method (Class::method) or a public method of this server
      *
      * @param string $name
-     * @param boolean $params_complex
-     * @param boolean $security
-     * @param array $hosts
-     * @param mixed $include
-     * @param string $namespace
+     * @param boolean $params_complex the JavaScript function takes one object with the parameters
+     * @param boolean $security the call needs checkMethodAccess() to return true
+     * @param array<int, array{from: string, to: string}> $hosts IP ranges allowed to call it; empty means any
+     * @param string|array<int, string>|null $include files to include before the call
+     * @param string|null $namespace another name for it in JavaScript
      *
      * @throws \ReflectionException if the class does not exist.
-     * @throws Exception
+     * @throws Exception when the method is not public and static, or the name is not callable
      */
-    public function addMethod($name, $params_complex = false, $security = false, $hosts = [], $include = null, $namespace = null)
+    public function addMethod(string $name, bool $params_complex = false, bool $security = false, array $hosts = [], string|array|null $include = null, ?string $namespace = null): void
     {
         $params = [];
-
         $class_name = '';
 
-        if (strpos($name, "::") !== false) {
-            $parts = explode("::", $name);
+        if (str_contains($name, "::")) {
+            $parts = explode("::", $name, 2);
             $class_name = $parts[0];
             $name = $parts[1];
+            if (!class_exists($class_name)) {
+                throw new \ReflectionException("Class $class_name does not exist");
+            }
             $r = new ReflectionClass($class_name);
-            if (method_exists($class_name, $name)) {
-                $m = $r->getMethod($name);
-                if ($m->isStatic() && $m->isPublic()) {
-                    $p = $m->getParameters();
-                    foreach ($p as $param) {
-
-                        $params[] = $param->getName();
-                    }
-                    $class_name .= '::';
-                } else {
-                    throw new Exception("-- $class_name::$name -- is not a static or public method");
-                }
+            if (!$r->hasMethod($name)) {
+                throw new Exception("-- $class_name::$name -- does not exist");
+            }
+            $m = $r->getMethod($name);
+            if (!$m->isStatic() || !$m->isPublic()) {
+                throw new Exception("-- $class_name::$name -- is not a static or public method");
+            }
+            foreach ($m->getParameters() as $param) {
+                $params[] = $param->getName();
+            }
+            $class_name .= '::';
+        } elseif (function_exists($name)) {
+            foreach ((new ReflectionFunction($name))->getParameters() as $param) {
+                $params[] = $param->getName();
+            }
+        } elseif (method_exists($this, $name) && (new ReflectionObject($this))->getMethod($name)->isPublic()) {
+            foreach ((new ReflectionObject($this))->getMethod($name)->getParameters() as $param) {
+                $params[] = $param->getName();
             }
         } else {
-            if (is_callable($name)) {
-                $r = new ReflectionFunction($name);
-                $p = $r->getParameters();
-                foreach ($p as $param) {
-                    $params[] = $param->getName();
-                }
-            } else {
-                $r = new ReflectionObject($this);
-                if (method_exists($this, $name)) {
-                    $m = $r->getMethod($name);
-                    $p = $m->getParameters();
-                    foreach ($p as $param) {
-                        $params[] = $param->getName();
-                    }
-                }
-            }
+            throw new Exception("-- $name -- is not a function or a public method of this server");
         }
 
         $m = [
@@ -143,21 +153,22 @@ class ajaxmap
         ];
 
         $this->methods[$class_name . $name] = $m;
-        if ($namespace != '' && !is_null($namespace)) $this->methods[$namespace] = $m;
+        if ($namespace !== null && $namespace !== '') {
+            $this->methods[$namespace] = $m;
+        }
     }
 
     /**
-     * Add static methods of entire class
+     * Add the public static methods of a class
      *
      * @param string $class_name
      * @throws Exception
      */
-    public function addClass($class_name)
+    public function addClass(string $class_name): void
     {
         if (class_exists($class_name)) {
             $r = new ReflectionClass($class_name);
-            $m = $r->getMethods();
-            foreach ($m as $method) {
+            foreach ($r->getMethods() as $method) {
                 if ($method->isStatic() && $method->isPublic()) {
                     $this->addMethod($class_name . "::" . $method->getName());
                 }
@@ -166,151 +177,185 @@ class ajaxmap
     }
 
     /**
-     * Publish methods: send a json to browser
+     * The mapping: what the JavaScript client builds its functions and data from.
+     *
+     * @return array{name: string|null, version: string, methods: array<int, array{key: string, class: string|null, name: string, params: array<int, string>, complex: bool}>, data: array<string, mixed>}
      */
-    private function publish()
+    public function describe(): array
     {
-        echo "{\n";
-        $j = 0;
-        $classes = [];
+        $methods = [];
         foreach ($this->methods as $key => $m) {
-            $namespace = false;
-            if (isset($m['namespace'])) if ($m['namespace'] != '') if (!is_null($m['namespace'])) $namespace = $m['namespace'];
-
-            if (strpos($key, "::") !== false && $namespace === false) {
-                $arr = explode("::", $key);
-
-                if (!isset($classes[$arr[0]])) {
-                    $classes[$arr[0]] = $arr[0] . ": {\n";
-                } else {
-                    $classes[$arr[0]] .= ",";
-                }
-
-                if ($m['params_complex'] == true) {
-                    $classes[$arr[0]] .= ($namespace !== false ? "'$namespace'" : "{$arr[1]}") . ": function(params){\n";
-                } else {
-                    $classes[$arr[0]] .= ($namespace !== false ? "'$namespace'" : "{$arr[1]}") . ": function(";
-
-                    $i = 0;
-                    foreach ($m['params'] as $p) {
-                        if ($i++ > 0) $classes[$arr[0]] .= ",";
-                        $classes[$arr[0]] .= "$p";
-                    }
-
-                    $classes[$arr[0]] .= "){\n   var params = {};";
-                    foreach ($m['params'] as $p) {
-                        $classes[$arr[0]] .= "params.$p = $p;";
-                    }
-                }
-                $classes[$arr[0]] .= "\n   return (new ajaxmap()).call(this.__server, '{$arr[0]}::{$arr[1]}',params);\n}\n";
-                $j++;
-            } else {
-
-                echo $j++ > 0 ? ", " : "";
-
-                if ($m['params_complex'] == true) {
-                    echo ($namespace !== false ? "'$namespace'" : "$key") . ": function(params){\n";
-                } else {
-                    echo ($namespace !== false ? "'$namespace'" : "$key") . ": function(";
-
-                    $i = 0;
-                    foreach ($m['params'] as $p) {
-                        echo $i++ > 0 ? "," : "";
-                        echo "$p";
-                    }
-
-                    echo ($i > 0 ? ", " : "") . "async){\n   var params = {};";
-                    foreach ($m['params'] as $p) {
-                        echo "params.$p = $p;";
-                    }
-                }
-                echo "\n    return (new ajaxmap()).call(this.__server, '$key',params);\n }\n";
+            $alias = $m['namespace'] !== null && $m['namespace'] !== '' && $key === $m['namespace'];
+            $class = null;
+            $name = $key;
+            if (!$alias && str_contains($key, '::')) {
+                [$class, $name] = explode('::', $key, 2);
             }
-        }
-        $i = 0;
-        $data = $this->data;
-        $total_classes = count($classes);
-        foreach ($classes as $key => $c) {
-            echo $i == 0 && $j > $total_classes ? "," : "";
-            echo $i++ > 0 ? "," : "";
-            echo "$c";
-            if (isset($data[$key])) {
-                $js = json_encode($data[$key]);
-                if (substr($js, 0, 1) == "{") {
-                    $js = substr($js, 1, strlen($js) - 2);
-                }
-                echo ",$js}";
-                unset($data[$key]);
-            } else
-                echo "}";
+            $methods[] = [
+                'key' => $key,
+                'class' => $class,
+                'name' => $name,
+                'params' => $m['params'],
+                'complex' => $m['params_complex'],
+            ];
         }
 
-        $k = 0;
-        foreach ($data as $var => $value) {
-            echo $k == 0 && $i > 0 ? ",\n" : "";
-            echo $k++ > 0 ? ",\n" : "";
-            echo "\"" . $var . "\": " . json_encode($value) . "";
-        }
-
-        echo "\n}";
+        return [
+            'name' => $this->name,
+            'version' => $this->__version,
+            'methods' => $methods,
+            'data' => $this->data,
+        ];
     }
 
     /**
-     * Execute a method
+     * Handle a request, without touching globals or sending anything: go() does that.
+     *
+     * @param string $httpMethod GET, POST...
+     * @param array<mixed> $query the query string ($_GET)
+     * @param string|null $contentType the Content-Type header
+     * @param string|null $header the X-Ajaxmap header
+     * @param string $body the request body
+     * @param string $ip the client's IP address
+     *
+     * @return array{status: int, type: string, body: string, outcome: string}
+     */
+    public function handle(string $httpMethod, array $query, ?string $contentType, ?string $header, string $body, string $ip): array
+    {
+        if (isset($query['lib'])) {
+            return $this->answer(200, (string) file_get_contents(__DIR__ . '/ajaxmap.js'), DIV_AJAX_MAPPING_METHOD_EXECUTED, 'application/javascript');
+        }
+
+        $isAction = isset($query['login']) || isset($query['logout']) || isset($query['execute']);
+        if (!$isAction) {
+            // the mapping: JSON, which another site cannot read (same-origin policy)
+            return $this->answer(200, self::jsonEncode($this->describe()), DIV_AJAX_MAPPING_METHOD_EXECUTED);
+        }
+
+        // every action is a POST of JSON with the header: a form or another site cannot send it
+        if (strtoupper($httpMethod) !== 'POST' || $header === null || $header === ''
+            || $contentType === null || stripos($contentType, 'application/json') !== 0) {
+            return $this->error(400, DIV_AJAX_MAPPING_BAD_REQUEST);
+        }
+
+        $payload = $body === '' ? [] : json_decode($body, true);
+        if (!is_array($payload)) {
+            return $this->error(400, DIV_AJAX_MAPPING_BAD_REQUEST);
+        }
+
+        if (isset($query['login'])) {
+            $username = $payload['username'] ?? null;
+            $password = $payload['password'] ?? null;
+            if (!is_string($username) || !is_string($password)) {
+                return $this->error(400, DIV_AJAX_MAPPING_BAD_REQUEST);
+            }
+            $r = $this->login($username, $password) === true ? DIV_AJAX_MAPPING_LOGIN_SUCCESSFUL : DIV_AJAX_MAPPING_LOGIN_FAILED;
+
+            return $this->answer(200, self::jsonEncode(['result' => $r]), $r);
+        }
+
+        if (isset($query['logout'])) {
+            $this->logout();
+
+            return $this->answer(200, self::jsonEncode(['result' => DIV_AJAX_MAPPING_LOGOUT_SUCCESSFUL]), DIV_AJAX_MAPPING_LOGOUT_SUCCESSFUL);
+        }
+
+        $method = $query['execute'];
+        if (!is_string($method) || !isset($this->methods[$method])) {
+            return $this->error(404, DIV_AJAX_MAPPING_METHOD_NOT_EXISTS);
+        }
+
+        $args = $payload['args'] ?? [];
+        if (!is_array($args)) {
+            return $this->error(400, DIV_AJAX_MAPPING_BAD_REQUEST);
+        }
+
+        // Check host: the IP must be in one of the ranges, if there are any
+        $hosts = $this->methods[$method]['hosts'];
+        if (!empty($hosts)) {
+            $allowed = false;
+            foreach ($hosts as $host) {
+                if (self::checkRangeIP($host['from'], $host['to'], $ip)) {
+                    $allowed = true;
+                    break;
+                }
+            }
+            if (!$allowed) {
+                return $this->error(403, DIV_AJAX_MAPPING_ACCESS_DENIED_HOST);
+            }
+        }
+
+        $namespace = $this->methods[$method]['namespace'] ?? '';
+        if ($this->methods[$method]['security'] && !$this->checkMethodAccess($method, (string) $namespace)) {
+            return $this->error(403, DIV_AJAX_MAPPING_ACCESS_DENIED_USER);
+        }
+
+        return $this->answer(200, self::jsonEncode(['result' => $this->execute($method, $args)]), DIV_AJAX_MAPPING_METHOD_EXECUTED);
+    }
+
+    /**
+     * Execute a registered method with the arguments of a call, by parameter name
      *
      * @param string $method
+     * @param array<mixed> $args
      *
      * @return mixed
      */
-    private function execute($method)
+    private function execute(string $method, array $args): mixed
     {
-        if (!isset($this->methods[$method])) return DIV_AJAX_MAPPING_METHOD_NOT_EXISTS;
-
         // Execute hook before
         $this->_before($method);
 
-        // Execute method
-        $result = null;
+        $m = $this->methods[$method];
 
-        if (isset($this->methods[$method])) {
-            $method = $this->methods[$method];
-
-            ob_start();
-            if (isset($method['include'])) {
-                $include = $method['include'];
-                if (!is_null($include)) {
-                    if (is_string($include)) {
-                        include_once($include);
-                    } elseif (is_array($include)) foreach ($include as $inc) include_once $inc;
-                }
+        ob_start();
+        $include = $m['include'];
+        if (is_string($include)) {
+            include_once $include;
+        } elseif (is_array($include)) {
+            foreach ($include as $inc) {
+                include_once $inc;
             }
-            ob_end_clean();
-
-            $instruction = "{$method['name']}(";
-
-            if (!is_callable($method['name'])) {
-                if (method_exists($this, $method['name'])) {
-                    $instruction = "\$this->{$method['name']}(";
-                }
-            }
-
-            $i = 0;
-            foreach ($method['params'] as $p) {
-                $instruction .= $i++ > 0 ? ", " : "";
-                if (isset($_POST[$p])) {
-                    $instruction .= 'unserialize($_POST["' . $p . '"])';
-                } else {
-                    $instruction .= "null";
-                }
-            }
-            $instruction .= ");";
-            eval('$result = ' . $instruction);
         }
+        ob_end_clean();
+
+        $values = [];
+        foreach ($m['params'] as $p) {
+            $values[] = $args[$p] ?? null;
+        }
+
+        $name = $m['name'];
+        if (str_contains($name, '::')) {
+            [$class, $function] = explode('::', $name, 2);
+            $callable = [$class, $function];
+        } elseif (function_exists($name)) {
+            $callable = $name;
+        } else {
+            $callable = [$this, $name];
+        }
+
+        $result = is_callable($callable) ? call_user_func_array($callable, $values) : null;
 
         // Execute hook after
         $this->_after($method);
 
-        echo self::jsonEncode($result);
+        return $result;
+    }
+
+    /**
+     * @return array{status: int, type: string, body: string, outcome: string}
+     */
+    private function answer(int $status, string $body, string $outcome, string $type = 'application/json'): array
+    {
+        return ['status' => $status, 'type' => $type, 'body' => $body, 'outcome' => $outcome];
+    }
+
+    /**
+     * @return array{status: int, type: string, body: string, outcome: string}
+     */
+    private function error(int $status, string $outcome): array
+    {
+        return $this->answer($status, self::jsonEncode(['error' => $outcome]), $outcome);
     }
 
     /**
@@ -320,7 +365,7 @@ class ajaxmap
      *
      * @return boolean
      */
-    final static function isString($value)
+    final public static function isString(mixed $value): bool
     {
         if (is_string($value)) return true;
         if (is_object($value)) if (method_exists($value, "__toString")) return true;
@@ -335,174 +380,86 @@ class ajaxmap
      *
      * @return string
      */
-    final static function jsonEncode($data)
+    final public static function jsonEncode(mixed $data): string
     {
-        if (is_array($data) || is_object($data)) {
-            $islist = is_array($data) && (empty($data) || array_keys($data) === range(0, count($data) - 1));
-
-            if ($islist) {
-                $json = '[' . implode(',', array_map(function($v) { return self::jsonEncode($v); }, $data)) . ']';
-            }
-            else {
-                $items = [];
-                foreach ($data as $key => $value) {
-                    $items[] = self::jsonEncode("$key") . ':' . self::jsonEncode($value);
-                }
-                $json = '{' . implode(',', $items) . '}';
-            }
-        } elseif (self::isString($data)) {
-            $string = '"' . addcslashes($data, "\\\"\n\r\t/" . chr(8) . chr(12)) . '"';
-            $json = '';
-            $len = strlen($string);
-            for ($i = 0; $i < $len; $i++) {
-                $char = $string[$i];
-                $c1 = ord($char);
-                if ($c1 < 128) {
-                    $json .= ($c1 > 31) ? $char : sprintf("\\u%04x", $c1);
-                    continue;
-                }
-                $c2 = ord($string[++$i]);
-                if (($c1 & 32) === 0) {
-                    $json .= sprintf("\\u%04x", ($c1 - 192) * 64 + $c2 - 128);
-                    continue;
-                }
-                $c3 = ord($string[++$i]);
-                if (($c1 & 16) === 0) {
-                    $json .= sprintf("\\u%04x", (($c1 - 224) << 12) + (($c2 - 128) << 6) + ($c3 - 128));
-                    continue;
-                }
-                $c4 = ord($string[++$i]);
-                if (($c1 & 8) === 0) {
-                    $u = (($c1 & 15) << 2) + (($c2 >> 4) & 3) - 1;
-
-                    $w1 = (54 << 10) + ($u << 6) + (($c2 & 15) << 2) + (($c3 >> 4) & 3);
-                    $w2 = (55 << 10) + (($c3 & 15) << 6) + ($c4 - 128);
-                    $json .= sprintf("\\u%04x\\u%04x", $w1, $w2);
-                }
-            }
-        } else
-            $json = strtolower(var_export($data, true));
-
-        return $json;
+        return (string) json_encode($data, JSON_PRESERVE_ZERO_FRACTION | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_HEX_TAG | JSON_HEX_AMP);
     }
 
     /**
-     * Login, logout, publish methods or execute a method
+     * Answer the current request: the library, the mapping, a login, a logout or a call
+     *
+     * @return string one of the DIV_AJAX_MAPPING_* outcomes
      */
-    public function go()
+    public function go(): string
     {
-        if (isset($_GET['lib'])) {
-            readfile(__DIR__ . '/ajaxmap.js');
-            return;
+        $contentType = $_SERVER['CONTENT_TYPE'] ?? $_SERVER['HTTP_CONTENT_TYPE'] ?? null;
+        $header = $_SERVER['HTTP_X_AJAXMAP'] ?? null;
+        $httpMethod = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+
+        $response = $this->handle(
+            is_string($httpMethod) ? $httpMethod : 'GET',
+            $_GET,
+            is_string($contentType) ? $contentType : null,
+            is_string($header) ? $header : null,
+            (string) file_get_contents('php://input'),
+            self::getClientIPAddress()
+        );
+
+        if (!headers_sent()) {
+            http_response_code($response['status']);
+            header('Content-Type: ' . $response['type'] . '; charset=UTF-8');
         }
+        echo $response['body'];
 
-        // Client need login?
-        if (isset($_GET['login'])) {
-            if (isset($_GET['password'])) {
-                $r = self::login($_GET['login'], $_GET['password']);
-                $r = $r === true ? DIV_AJAX_MAPPING_LOGIN_SUCCESSFUL : DIV_AJAX_MAPPING_LOGIN_FAILED;
-                echo $r;
-
-                return $r;
-            }
-        }
-
-        // Client need logout?
-        if (isset($_GET['logout'])) {
-            self::logout();
-
-            return DIV_AJAX_MAPPING_LOGOUT_SUCCESSFUL;
-        }
-
-        // Client need execute a specific method?
-        if (isset($_GET['execute'])) {
-            $method = $_GET['execute'];
-
-            if (!isset($this->methods[$method])) {
-                return DIV_AJAX_MAPPING_METHOD_NOT_EXISTS;
-            }
-
-            // Check host
-            $ip = self::getClientIPAddress();
-            $hosts = $this->methods[$method]['hosts'];
-
-            foreach ($hosts as $host) {
-                $from = $host['from'];
-                $to = $host['to'];
-                $v = self::checkRangeIP($from, $to, $ip);
-                if ($v === false) {
-                    echo "DIV_AJAX_MAPPING_ACCESS_DENIED_HOST";
-
-                    return DIV_AJAX_MAPPING_ACCESS_DENIED_HOST;
-                }
-            }
-
-            $namespace = '';
-            if (isset($this->methods[$method]['namespace'])) $namespace = $this->methods[$method]['namespace'];
-
-            $r = self::checkMethodAccess($method, $namespace);
-
-            if (!$this->methods[$method]['security'] || $r) {
-                $this->execute($method);
-
-                return DIV_AJAX_MAPPING_METHOD_EXECUTED;
-            }
-            echo "DIV_AJAX_MAPPING_ACCESS_DENIED_USER";
-
-            return DIV_AJAX_MAPPING_ACCESS_DENIED_USER;
-        }
-
-        // Then client need publish!
-
-        $this->publish();
-
-        return DIV_AJAX_MAPPING_METHOD_EXECUTED;
+        return $response['outcome'];
     }
 
     /**
-     * Begin a session on server
+     * Begin a session on server. Override it: by default nobody can log in.
      *
      * @param string $username
      * @param string $password
      *
      * @return boolean
      */
-    public function login($username, $password)
+    public function login(string $username, string $password): bool
     {
-        return true;
+        return false;
     }
 
     /**
      * Close session
      */
-    public function logout()
+    public function logout(): bool
     {
         return true;
     }
 
     /**
-     * Verify authentication
+     * Verify authentication. Override it with your own check.
      *
      * @return boolean
      */
-    public function verifyAuth()
+    public function verifyAuth(): bool
     {
-        return true;
+        return false;
     }
 
     /**
-     * Check if user can access to specific method
+     * Check if the user can call a method registered with $security = true.
+     * Override it: by default such methods are denied.
      *
      * @param string $method
+     * @param string $namespace
      *
      * @return boolean
      */
-    public function checkMethodAccess($method, $namespace = '')
+    public function checkMethodAccess(string $method, string $namespace = ''): bool
     {
-        return true;
+        return false;
     }
 
-    public function register()
+    public function register(): bool
     {
         return true;
     }
@@ -514,7 +471,7 @@ class ajaxmap
      *
      * @return boolean
      */
-    public function _before($method)
+    public function _before(string $method): bool
     {
         return true;
     }
@@ -526,40 +483,25 @@ class ajaxmap
      *
      * @return boolean
      */
-    public function _after($method)
+    public function _after(string $method): bool
     {
         return true;
     }
 
     /**
-     * Get the IP address of client
+     * Get the IP address of client (REMOTE_ADDR; headers such as X-Forwarded-For are not trusted)
      *
      * @return string
      */
-    final static function getClientIPAddress()
+    final public static function getClientIPAddress(): string
     {
-        if (!isset($_SERVER)) {
-            if (isset($HTTP_SERVER_VARS))
-                $_SERVER = $HTTP_SERVER_VARS;
-            else
-                $_SERVER = [];
-        }
+        $ip = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
 
-        $ip = '127.0.0.1';
-
-        if (isset($_SERVER['REMOTE_ADDR'])) {
-            $ip = $_SERVER['REMOTE_ADDR'];
-        }
-
-        if (isset($HTTP_SERVER_VARS['HTTP_X_FORWARDED_FOR'])) {
-            $ip = $HTTP_SERVER_VARS['HTTP_X_FORWARDED_FOR'];
-        }
-
-        return $ip;
+        return is_string($ip) ? $ip : '127.0.0.1';
     }
 
     /**
-     * Check ip in range ip
+     * Check that an IP is in a range, IPv4 or IPv6 (both ends and the IP of the same family)
      *
      * @param string $from
      * @param string $to
@@ -567,12 +509,17 @@ class ajaxmap
      *
      * @return boolean
      */
-    final static function checkRangeIP($from, $to, $ip)
+    final public static function checkRangeIP(string $from, string $to, string $ip): bool
     {
-        $from = ip2long($from);
-        $to = ip2long($to);
-        $ip = ip2long($ip);
+        $from = @inet_pton($from);
+        $to = @inet_pton($to);
+        $ip = @inet_pton($ip);
 
-        return $ip >= $from && $ip <= $to;
+        if ($from === false || $to === false || $ip === false
+            || strlen($from) !== strlen($ip) || strlen($to) !== strlen($ip)) {
+            return false;
+        }
+
+        return strcmp($ip, $from) >= 0 && strcmp($ip, $to) <= 0;
     }
 }
